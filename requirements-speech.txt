@@ -1,0 +1,23 @@
+# Speech layer deps (agentifier/speech.py). Install into .venv.
+#
+# IMPORTANT: install torch/torchaudio FIRST from the CPU index, otherwise
+# pip pulls the full CUDA stack (~6 GB):
+#   .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+#   .venv/bin/pip install -r requirements-speech.txt
+torch
+torchaudio
+omegaconf  # needed by the silero-models torch.hub loader
+praat-parselmouth
+soundfile
+silero-vad
+opensmile
+# STT (interviewer hears Whisper ASR of the audio; --stt and voice manual mode):
+faster-whisper
+# SER (Russian speech-emotion recognition, KELONMYOSA/wav2vec2 DUSHA checkpoint):
+transformers
+# Microphone capture + playback for manual voice mode (needs system portaudio:
+#   Arch: sudo pacman -S portaudio   ·   Debian/Ubuntu: apt install libportaudio2):
+sounddevice
+#
+# After installing, pre-fetch the STT+SER model weights with progress:
+#   ./download_speech_models.sh

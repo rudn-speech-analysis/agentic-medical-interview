@@ -1,0 +1,5 @@
+deep_claude.sh
+
+*.zip
+output
+*.pyc

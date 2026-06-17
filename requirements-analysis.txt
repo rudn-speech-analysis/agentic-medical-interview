@@ -1,0 +1,9 @@
+# Extra dependencies for the Part-III data analysis (agentifier/analyze.py).
+# Heavier than the core app needs, so they live in a separate venv:
+#   python3 -m venv .venv
+#   .venv/bin/pip install -r requirements-analysis.txt
+# `./interview.sh analyze` runs analyze.py with this venv automatically.
+pandas
+scikit-learn
+matplotlib
+wordcloud
