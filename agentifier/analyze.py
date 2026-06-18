@@ -105,6 +105,26 @@ def _save(fig, name: str) -> Path:
 # 1. Correlation matrix
 # ---------------------------------------------------------------------------
 
+def _seriate(corr: pd.DataFrame) -> list[int]:
+    """Order variables so the most-correlated sit next to each other, via
+    average-linkage hierarchical clustering on correlation distance (1−ρ).
+    Returns positional indices into corr's columns; falls back to identity if
+    scipy is unavailable or the matrix is degenerate."""
+    n = len(corr)
+    if n < 3:
+        return list(range(n))
+    try:
+        from scipy.cluster.hierarchy import leaves_list, linkage
+        from scipy.spatial.distance import squareform
+    except ImportError:
+        return list(range(n))
+    dist = (1.0 - corr.fillna(0.0).values).clip(0.0, 2.0)
+    np.fill_diagonal(dist, 0.0)
+    dist = (dist + dist.T) / 2.0  # enforce symmetry for squareform
+    order = leaves_list(linkage(squareform(dist, checks=False), method="average"))
+    return [int(i) for i in order]
+
+
 def correlation_matrix(df: pd.DataFrame) -> Path | None:
     num = df.apply(pd.to_numeric, errors="coerce")
     num = num.loc[:, num.notna().sum() >= 2]
@@ -112,14 +132,28 @@ def correlation_matrix(df: pd.DataFrame) -> Path | None:
     if num.shape[1] < 2:
         return None
     corr = num.corr(method="spearman")
+    # Reorder by similarity so correlated blocks sit together (both the PNG and
+    # the interactive HTML use this "clustered" order by default).
+    order = _seriate(corr)
+    corr = corr.iloc[order, order]
     fig, ax = plt.subplots(figsize=(max(6, 0.4 * len(corr)), max(5, 0.4 * len(corr))))
     im = ax.imshow(corr, cmap="bwr", vmin=-1, vmax=1)
     ax.set_xticks(range(len(corr))); ax.set_yticks(range(len(corr)))
     ax.set_xticklabels(corr.columns, rotation=90, fontsize=6)
     ax.set_yticklabels(corr.columns, fontsize=6)
     fig.colorbar(im, ax=ax, shrink=0.7, label="Spearman ρ")
-    ax.set_title("Корреляционная матрица")
-    return _save(fig, "correlation.png")
+    ax.set_title("Корреляционная матрица (порядок по схожести)")
+    png = _save(fig, "correlation.png")
+
+    # Data for the interactive HTML heatmap (hover + per-group show/hide +
+    # order toggle). The matrix is emitted in clustered order; report.py adds
+    # the variable→block grouping and a grouped ordering on top. NaNs → null.
+    matrix = [[None if (v is None or np.isnan(v)) else round(float(v), 3)
+               for v in row] for row in corr.values.tolist()]
+    (ANALYSIS_DIR / "correlation.json").write_text(
+        json.dumps({"vars": list(corr.columns), "matrix": matrix},
+                   ensure_ascii=False), encoding="utf-8")
+    return png
 
 
 # ---------------------------------------------------------------------------
@@ -147,16 +181,38 @@ def cluster(df: pd.DataFrame, k: int) -> tuple[pd.DataFrame, list[Path]]:
     paths.append(ANALYSIS_DIR / "clusters.csv")
 
     coords = PCA(n_components=2).fit_transform(X)
-    fig, ax = plt.subplots(figsize=(7, 6))
-    sc = ax.scatter(coords[:, 0], coords[:, 1], c=labels, cmap="tab10", s=80)
     ids = df.get("respondent_id", pd.Series(range(n))).astype(str)
-    for i, rid in enumerate(ids):
-        short = rid.split("_")[1] if rid.count("_") >= 1 else rid
-        ax.annotate(short, (coords[i, 0], coords[i, 1]), fontsize=7, alpha=0.7)
+    chs = pd.to_numeric(df.get("CHS"), errors="coerce") if "CHS" in df.columns else None
+
+    # PNG fallback: discrete per-cluster colours + a categorical legend (not a
+    # continuous colorbar) and no per-point labels — identity lives in the
+    # interactive HTML version (clusters.json → hover tooltips in the report).
+    cmap = plt.get_cmap("tab10")
+    fig, ax = plt.subplots(figsize=(7, 6))
+    for cl in range(k):
+        m = labels == cl
+        ax.scatter(coords[m, 0], coords[m, 1], color=cmap(cl % 10), s=60,
+                   alpha=0.8, edgecolor="white", linewidth=0.5,
+                   label=f"кластер {cl} (n={int(m.sum())})")
     ax.set_title(f"Кластеры респондентов (k={k}, PCA-проекция)")
     ax.set_xlabel("PC1"); ax.set_ylabel("PC2")
-    fig.colorbar(sc, ax=ax, label="кластер")
+    ax.legend(fontsize=8, framealpha=0.9)
     paths.append(_save(fig, "clusters.png"))
+
+    # Interactive data for the HTML report: one record per respondent.
+    points = [
+        {"x": round(float(coords[i, 0]), 4), "y": round(float(coords[i, 1]), 4),
+         "cluster": int(labels[i]),
+         "label": rid.split("_")[1] if rid.count("_") >= 1 else rid,
+         "id": rid,
+         "chs": (None if chs is None or pd.isna(chs.iloc[i]) else round(float(chs.iloc[i]), 2))}
+        for i, rid in enumerate(ids)
+    ]
+    cluster_json = ANALYSIS_DIR / "clusters_points.json"
+    cluster_json.write_text(json.dumps(
+        {"k": k, "n_per_cluster": df.groupby("cluster").size().to_dict(), "points": points},
+        ensure_ascii=False), encoding="utf-8")
+    paths.append(cluster_json)
     return df, paths
 
 
@@ -268,11 +324,17 @@ def fill_rates(df: pd.DataFrame) -> Path | None:
     rates = {name: df[name].apply(lambda x: str(x).strip() not in ("", "nan")).sum() / n
              for name in names}
     s = pd.Series(rates).sort_values()
+    # Colour by coverage so gaps pop out: red <60%, amber 60–80%, green >80%.
+    colors = ["#d62728" if v < 0.6 else "#f59e0b" if v < 0.8 else "#16a34a"
+              for v in s.values]
     fig, ax = plt.subplots(figsize=(8, max(6, 0.18 * len(s))))
-    ax.barh(s.index, s.values, color="darkorange")
+    ax.barh(s.index, s.values, color=colors)
+    ax.axvline(s.mean(), color="#334155", lw=1, ls="--",
+               label=f"среднее = {s.mean():.0%}")
     ax.set_xlim(0, 1); ax.set_xlabel("доля интервью с заполненным значением")
     ax.set_title("Заполненность переменных рубрики")
     ax.tick_params(axis="y", labelsize=5)
+    ax.legend(loc="lower right", fontsize=8)
     return _save(fig, "fill_rates.png")
 
 

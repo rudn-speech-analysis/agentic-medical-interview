@@ -36,7 +36,7 @@ a { color: #1769aa; }
         padding: 1rem 1.25rem; margin: 1rem 0; }
 .bar-wrap { background: #e2e8f0; border-radius: 6px; height: 16px; width: 240px;
             display: inline-block; vertical-align: middle; overflow: hidden; }
-.bar { height: 100%; background: linear-gradient(90deg,#3b82f6,#ef4444); }
+.bar { display: block; height: 100%; background: #94a3b8; }
 table { border-collapse: collapse; width: 100%; font-size: .88rem; }
 th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #e8edf3; }
 th { color: #16324f; }
@@ -63,6 +63,28 @@ figure img { max-width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; }
 figcaption { color: #5b6675; font-size: .9rem; margin-top: .4rem; }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 999px;
         background: #16324f; color: #fff; font-size: .8rem; }
+svg.scatter { max-width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+svg.scatter .axis { stroke: #cbd5e1; stroke-width: 1; }
+svg.scatter .axlbl { fill: #5b6675; font-size: 13px; text-anchor: middle; }
+svg.scatter .pt { stroke: #fff; stroke-width: .5; opacity: .85; cursor: pointer;
+                  transition: r .08s ease, opacity .08s ease; }
+svg.scatter .pt:hover { r: 8; opacity: 1; stroke: #1c2330; stroke-width: 1.2; }
+.cl-legend { display: inline-flex; flex-wrap: wrap; gap: .15rem .9rem; margin-left: .4rem; }
+.cl-item { white-space: nowrap; }
+.cl-dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%;
+          vertical-align: middle; margin-right: .3rem; }
+.corr-controls { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin-bottom: .6rem;
+                 font-size: .82rem; }
+.corr-grp-lbl { white-space: nowrap; cursor: pointer; }
+.corr-ctl { white-space: nowrap; }
+.corr-ctl label { margin-right: .5rem; cursor: pointer; }
+#corr-wrap { position: relative; }
+#corr-svg { width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+.corr-axlbl { font-size: 7px; fill: #5b6675; }
+.corr-tip { position: absolute; pointer-events: none; background: #1c2330; color: #fff;
+            font-size: .78rem; padding: 3px 7px; border-radius: 5px; white-space: nowrap;
+            z-index: 5; }
+.corr-tip b { font-weight: 600; margin-left: .3rem; }
 """
 
 
@@ -70,9 +92,30 @@ def _esc(s) -> str:
     return html.escape(str(s))
 
 
-def _bar(value: float) -> str:
-    pct = max(0, min(1, value)) * 100
-    return f'<span class="bar-wrap"><span class="bar" style="width:{pct:.0f}%"></span></span> {value:.2f}'
+# Short gloss for each composite index, shown as a hint in the report so the
+# abbreviations are self-explanatory.  Reused by the codebook's formula table.
+_INDEX_HINT = {
+    "CHS": "Composite Health Severity — общая нагрузка заболеваемости",
+    "PBI": "Physical Burden Index — физическая нагрузка",
+    "PSRI": "Psychosocial Risk Index — психосоциальный риск",
+    "BRI": "Behavioural Risk Index — поведенческий риск",
+    "TEI": "Treatment Engagement Index — вовлечённость в лечение",
+}
+# Indices where a HIGH value is good (colour scale inverted: high → green).
+_HIGHER_IS_BETTER = {"TEI"}
+
+
+def _bar(value: float, invert: bool = False) -> str:
+    frac = max(0, min(1, value))
+    pct = frac * 100
+    # Fill colour encodes valence: red = bad, green = good.  For most indices a
+    # high value is worse (more burden/risk), so high→red; for `invert` indices
+    # (e.g. TEI, where high engagement is good) the scale is flipped, high→green.
+    good = (1 - frac) if not invert else frac
+    hue = good * 140  # 140°=green (good), 0°=red (bad)
+    return (f'<span class="bar-wrap"><span class="bar" '
+            f'style="width:{pct:.0f}%;background:hsl({hue:.0f},75%,48%)"></span>'
+            f'</span> {value:.2f}')
 
 
 def _page(title: str, body: str) -> str:
@@ -228,7 +271,13 @@ def _coded_table(coded: dict) -> str:
 
 
 def _indices_table(indices: dict) -> str:
-    rows = [f"<tr><td>{k}</td><td>{_bar(v)}</td></tr>" for k, v in indices.items()]
+    rows = []
+    for k, v in indices.items():
+        hint = _INDEX_HINT.get(k, "")
+        name = (f"<td title=\"{_esc(hint)}\"><b>{_esc(k)}</b>"
+                + (f"<br><span class='meta'>{_esc(hint)}</span>" if hint else "")
+                + "</td>")
+        rows.append(f"<tr>{name}<td>{_bar(v, invert=k in _HIGHER_IS_BETTER)}</td></tr>")
     return "<table>" + "".join(rows) + "</table>"
 
 
@@ -374,6 +423,259 @@ _GALLERY = [
 ]
 
 
+# tab10 palette (matches matplotlib's cmap used for the PNG fallback) so the
+# interactive SVG and the static chart agree on cluster colours.
+_CLUSTER_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
+                   "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"]
+
+# Distinct, mid-saturation hues for the correlation-heatmap group strip (kept
+# separate from the red/blue ρ scale so the strip reads as categorical).
+_GROUP_PALETTE = ["#2563eb", "#16a34a", "#9333ea", "#0891b2", "#ca8a04",
+                  "#db2777", "#65a30d", "#475569", "#e11d48"]
+
+
+def _cluster_svg() -> str | None:
+    """Interactive inline-SVG scatter of the k-means clusters (PCA projection).
+
+    Replaces the cluttered PNG (one persona label per point): identity now lives
+    in a hover tooltip (<title>), so the plot stays clean.  Pure stdlib — reads
+    the JSON that analyze.cluster() emits; no JS/charting deps."""
+    src = ANALYSIS_DIR / "clusters_points.json"
+    if not src.exists():
+        return None
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+        pts = data["points"]
+    except (ValueError, KeyError, OSError):
+        return None
+    if not pts:
+        return None
+
+    W, H, pad = 720, 560, 48  # viewBox; pad leaves room for axis labels
+    xs = [p["x"] for p in pts]; ys = [p["y"] for p in pts]
+    x0, x1 = min(xs), max(xs); y0, y1 = min(ys), max(ys)
+    dx = (x1 - x0) or 1.0; dy = (y1 - y0) or 1.0
+
+    def sx(x: float) -> float:
+        return pad + (x - x0) / dx * (W - 2 * pad)
+
+    def sy(y: float) -> float:  # SVG y grows downward → flip
+        return H - pad - (y - y0) / dy * (H - 2 * pad)
+
+    dots = []
+    for p in pts:
+        color = _CLUSTER_COLORS[p["cluster"] % len(_CLUSTER_COLORS)]
+        chs = "" if p.get("chs") is None else f" · CHS={p['chs']}"
+        tip = f"{p['label']} · кластер {p['cluster']}{chs}"
+        dots.append(
+            f'<circle class="pt" cx="{sx(p["x"]):.1f}" cy="{sy(p["y"]):.1f}" r="5" '
+            f'fill="{color}"><title>{_esc(tip)}</title></circle>')
+
+    n_per = data.get("n_per_cluster", {})
+    legend = " ".join(
+        f'<span class="cl-item"><span class="cl-dot" style="background:'
+        f'{_CLUSTER_COLORS[int(cl) % len(_CLUSTER_COLORS)]}"></span>'
+        f'кластер {cl} (n={n})</span>'
+        for cl, n in sorted(n_per.items(), key=lambda kv: int(kv[0])))
+
+    return (
+        '<figure>'
+        f'<svg viewBox="0 0 {W} {H}" class="scatter" role="img" '
+        'aria-label="Кластеры респондентов, PCA-проекция">'
+        f'<line x1="{pad}" y1="{H-pad}" x2="{W-pad}" y2="{H-pad}" class="axis"/>'
+        f'<line x1="{pad}" y1="{pad}" x2="{pad}" y2="{H-pad}" class="axis"/>'
+        f'<text x="{W/2:.0f}" y="{H-12}" class="axlbl">PC1</text>'
+        f'<text x="16" y="{H/2:.0f}" class="axlbl" '
+        f'transform="rotate(-90 16 {H/2:.0f})">PC2</text>'
+        + "".join(dots) +
+        '</svg>'
+        f'<figcaption>Наведите курсор на точку — имя персонажа, кластер и CHS. '
+        f'<span class="cl-legend">{legend}</span></figcaption>'
+        '</figure>')
+
+
+def _correlation_html() -> str | None:
+    """Interactive correlation heatmap: hover a cell for `var_x × var_y = ρ`,
+    and toggle whole variable groups (rubric blocks / indices) on and off so the
+    78×78 matrix becomes legible.  Data comes from analyze.correlation_matrix();
+    rendering + relayout is a little inline vanilla JS (no charting deps)."""
+    src = ANALYSIS_DIR / "correlation.json"
+    if not src.exists():
+        return None
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+        names = data["vars"]
+    except (ValueError, KeyError, OSError):
+        return None
+    if not names:
+        return None
+
+    # Map each variable to a group (rubric block, composite indices, or other).
+    name_block = {v.name: v.block for v in rubric.VARIABLES}
+    index_cols = {"CHS", "PBI", "PSRI", "BRI", "TEI"}
+
+    def group_of(name: str) -> tuple[str, str]:
+        if name in index_cols:
+            return "idx", "Составные индексы"
+        b = name_block.get(name)
+        if b is not None:
+            return f"b{b}", f"Домен {b}. {BLOCK_TITLES.get(b, '')}".rstrip(". ")
+        return "other", "Прочее"
+
+    var_group = [group_of(n)[0] for n in names]
+    # Ordered, de-duplicated group list (blocks first, then indices, then other).
+    seen: dict[str, str] = {}
+    for n in names:
+        gid, glabel = group_of(n)
+        seen.setdefault(gid, glabel)
+    order = sorted(seen, key=lambda g: (g == "other", g == "idx", g))
+    grank = {g: i for i, g in enumerate(order)}
+    gcolor = {g: _GROUP_PALETTE[i % len(_GROUP_PALETTE)] for i, g in enumerate(order)}
+    groups = [{"id": g, "label": seen[g]} for g in order]
+
+    # The emitted matrix is already in "clustered" (similarity) order; build a
+    # "grouped" ordering (by rubric block, then name) as the alternative.
+    grouped_order = sorted(range(len(names)),
+                           key=lambda i: (grank[var_group[i]], names[i]))
+
+    payload = json.dumps({"vars": names, "matrix": data["matrix"],
+                          "varGroup": var_group, "groupColor": gcolor,
+                          "groupedOrder": grouped_order}, ensure_ascii=False)
+    checkboxes = "".join(
+        f'<label class="corr-grp-lbl"><span class="cl-dot" style="background:'
+        f'{gcolor[g["id"]]}"></span><input type="checkbox" class="corr-grp" '
+        f'value="{_esc(g["id"])}" checked> {_esc(g["label"])}</label>'
+        for g in groups)
+
+    return f"""<figure>
+<div class="corr-controls">
+  <span class="corr-ctl">Порядок:
+    <label><input type="radio" name="corr-order" value="clustered" checked> по схожести</label>
+    <label><input type="radio" name="corr-order" value="grouped"> по группам</label>
+  </span>
+  <label class="corr-ctl"><input type="checkbox" id="corr-labels"> подписи переменных</label>
+</div>
+<div class="corr-controls">{checkboxes}</div>
+<div id="corr-wrap"><svg id="corr-svg" role="img" aria-label="Корреляционная матрица"></svg>
+<div id="corr-tip" class="corr-tip" hidden></div></div>
+<figcaption>Spearman ρ. Наведите курсор на ячейку — пара переменных и значение.
+Цветная полоса по краям кодирует группу переменной. Переключайте порядок строк
+(по схожести / по группам), включайте подписи и снимайте галочки групп, чтобы
+скрыть их строки и столбцы.</figcaption>
+<script type="application/json" id="corr-data">{payload}</script>
+<script>{_CORR_JS}</script>
+</figure>"""
+
+
+# Vanilla-JS renderer for the correlation heatmap (no external libs). Kept as a
+# plain string (not an f-string) so JS braces need no escaping.
+_CORR_JS = r"""
+(function () {
+  var data = JSON.parse(document.getElementById('corr-data').textContent);
+  var svg = document.getElementById('corr-svg');
+  var tip = document.getElementById('corr-tip');
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var hidden = {};
+  var orderKey = 'clustered';   // matrix is emitted in similarity order
+  var showLabels = false;
+  var STRIP = 7;                // group colour band along the edges
+
+  function colour(v) {
+    if (v === null) return '#f1f5f9';
+    v = Math.max(-1, Math.min(1, v));
+    var f = Math.round(255 * (1 - Math.abs(v)));
+    return v >= 0 ? 'rgb(255,' + f + ',' + f + ')' : 'rgb(' + f + ',' + f + ',255)';
+  }
+  function rect(x, y, w, h, fill) {
+    var el = document.createElementNS(SVGNS, 'rect');
+    el.setAttribute('x', x); el.setAttribute('y', y);
+    el.setAttribute('width', w); el.setAttribute('height', h);
+    el.setAttribute('fill', fill);
+    return el;
+  }
+
+  function render() {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    // base order (clustered = identity, grouped = precomputed permutation),
+    // then drop variables whose group is toggled off.
+    var base = orderKey === 'grouped'
+      ? data.groupedOrder : data.vars.map(function (_, i) { return i; });
+    var idx = base.filter(function (i) { return !hidden[data.varGroup[i]]; });
+    var n = idx.length;
+    if (!n) return;
+
+    var lblGut = showLabels ? 116 : 0;
+    var off = lblGut + STRIP + 2;         // where the grid starts (x and y)
+    var cell = Math.max(4, Math.min(16, Math.floor((900 - off) / n)));
+    var grid = n * cell;
+    var W = off + grid + 6, H = off + grid + 6;
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+
+    // group colour strips (top + left), so group membership stays visible in
+    // any order even with labels off.
+    for (var k = 0; k < n; k++) {
+      var gc = data.groupColor[data.varGroup[idx[k]]] || '#cbd5e1';
+      svg.appendChild(rect(lblGut, off + k * cell, STRIP, cell, gc));     // left
+      svg.appendChild(rect(off + k * cell, lblGut, cell, STRIP, gc));     // top
+    }
+
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        var el = rect(off + c * cell, off + r * cell, cell, cell,
+                      colour(data.matrix[idx[r]][idx[c]]));
+        el.dataset.r = idx[r]; el.dataset.c = idx[c];
+        svg.appendChild(el);
+      }
+    }
+    if (showLabels) {
+      for (var j = 0; j < n; j++) {
+        var name = data.vars[idx[j]], mid = off + j * cell + cell * 0.75;
+        var ty = document.createElementNS(SVGNS, 'text');
+        ty.setAttribute('x', lblGut - 4); ty.setAttribute('y', mid);
+        ty.setAttribute('text-anchor', 'end'); ty.setAttribute('class', 'corr-axlbl');
+        ty.textContent = name; svg.appendChild(ty);
+        var tx = document.createElementNS(SVGNS, 'text');
+        tx.setAttribute('x', mid); tx.setAttribute('y', lblGut - 4);
+        tx.setAttribute('class', 'corr-axlbl');
+        tx.setAttribute('transform', 'rotate(-90 ' + mid + ' ' + (lblGut - 4) + ')');
+        tx.textContent = name; svg.appendChild(tx);
+      }
+    }
+  }
+
+  svg.addEventListener('mousemove', function (e) {
+    var t = e.target;
+    if (t.tagName !== 'rect' || t.dataset.r === undefined) { tip.hidden = true; return; }
+    var v = data.matrix[t.dataset.r][t.dataset.c];
+    tip.innerHTML = data.vars[t.dataset.r] + ' &times; ' + data.vars[t.dataset.c] +
+                    '<b> ρ = ' + (v === null ? '—' : v) + '</b>';
+    tip.hidden = false;
+    var box = svg.getBoundingClientRect();
+    tip.style.left = (e.clientX - box.left + 12) + 'px';
+    tip.style.top = (e.clientY - box.top + 12) + 'px';
+  });
+  svg.addEventListener('mouseleave', function () { tip.hidden = true; });
+
+  var boxes = document.querySelectorAll('.corr-grp');
+  for (var i = 0; i < boxes.length; i++) {
+    boxes[i].addEventListener('change', function () {
+      hidden[this.value] = !this.checked; render();
+    });
+  }
+  var radios = document.querySelectorAll('input[name="corr-order"]');
+  for (var m = 0; m < radios.length; m++) {
+    radios[m].addEventListener('change', function () {
+      if (this.checked) { orderKey = this.value; render(); }
+    });
+  }
+  document.getElementById('corr-labels').addEventListener('change', function () {
+    showLabels = this.checked; render();
+  });
+  render();
+})();
+"""
+
+
 def _gallery_html() -> str:
     if not ANALYSIS_DIR.exists():
         return ("<p class='meta'>Графики ещё не построены. Запустите "
@@ -386,6 +688,17 @@ def _gallery_html() -> str:
         if not files:
             continue
         parts.append(f"<h3>{_esc(title)}</h3><p class='meta'>{_esc(caption)}</p>")
+        # Clusters / correlation: prefer the interactive version over the PNG.
+        if pattern == "clusters.png":
+            svg = _cluster_svg()
+            if svg:
+                parts.append(svg)
+                continue
+        if pattern == "correlation.png":
+            corr = _correlation_html()
+            if corr:
+                parts.append(corr)
+                continue
         for f in files:
             parts.append(f"<figure><img src='analysis/{_esc(f.name)}' alt='{_esc(f.name)}'>"
                          f"<figcaption>{_esc(f.name)}</figcaption></figure>")
@@ -456,20 +769,20 @@ def _interview_links(items: list[tuple[Path, dict]]) -> str:
 # How the composite indices are formed (mirrors rubric.compute_indices weights),
 # stated in words so the demo can show «как формируется система оценки».
 _INDEX_FORMULAS = [
-    ("CHS", "Composite Health Severity — общая нагрузка заболеваемости",
+    ("CHS", _INDEX_HINT["CHS"],
      "0.20·интенсивность симптома + 0.15·длительность·хронические + "
      "0.15·влияние на день + 0.15·(1−качество жизни) + 0.10·психол. дистресс + "
      "0.05·(курение, гиподинамия, стресс …)"),
-    ("PBI", "Physical Burden Index — физическая нагрузка",
+    ("PBI", _INDEX_HINT["PBI"],
      "0.30·интенсивность + 0.25·число хронических + 0.20·длительность + "
      "0.15·госпитализация + 0.10·частота симптома"),
-    ("PSRI", "Psychosocial Risk Index — психосоциальный риск",
+    ("PSRI", _INDEX_HINT["PSRI"],
      "0.30·психол. дистресс + 0.25·уровень стресса + 0.20·(нет поддержки) + "
      "0.15·жизненное событие + 0.10·изоляция"),
-    ("BRI", "Behavioural Risk Index — поведенческий риск",
+    ("BRI", _INDEX_HINT["BRI"],
      "0.25·курение + 0.20·алкоголь + 0.20·гиподинамия + 0.20·отклонение сна + "
      "0.15·(плохое питание)"),
-    ("TEI", "Treatment Engagement Index — вовлечённость в лечение",
+    ("TEI", _INDEX_HINT["TEI"],
      "0.25·принимает лекарства + 0.20·(не бросал курс) + 0.20·самоконтроль + "
      "0.20·визиты к врачу + 0.15·доверие медикам"),
 ]
